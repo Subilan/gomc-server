@@ -62,6 +62,10 @@ category = 'cloud_essd'
 # 云盘大小，单位GiB（系统盘常见 40，数据盘常见 100）
 # size = 0
 
+[aliyun.eip]
+# 固定公网IP使用的EIP Allocation ID，例如 eip-xxxxxxxx；留空则随机分配公网IP
+# allocation_id = ''
+
 [server]
 # MC服务器地址
 port = 25565

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Subilan/go-aliyunmc/internal/common/config"
@@ -33,7 +34,7 @@ type CreateInstanceTaskArgs struct {
 	VSwitchId string `json:"vSwitchId"`
 	// UseDefaultVSwitch 指定是否使用默认交换机，如果为true则会自动查询或创建指定可用区的默认交换机
 	UseDefaultVSwitch bool `json:"useDefaultVSwitch"`
-	// StartWhenCreated 指定实例创建成功后是否立即尝试启动，如果为true则会在创建并分配IP后触发启动操作并等待实例SSH可用
+	// StartWhenCreated 指定实例创建成功后是否立即尝试启动，如果为true则会在公网地址准备完成后触发启动操作并等待实例SSH可用
 	StartWhenCreated bool `json:"startWhenCreated"`
 }
 
@@ -54,11 +55,36 @@ func forceDeleteInstance(id string) error {
 	return err
 }
 
-// deleteInstance 用于清除创建实例过程中产生的资源，避免残留未使用的实例占用配额或产生费用。
-// 它会尝试删除指定ID的实例，如果删除失败会记录错误日志但不会返回错误。
-func deleteInstance(id string) {
-	if err := forceDeleteInstance(id); err != nil {
+// cleanupFailedCreate 尽力清理创建实例过程中产生的资源。
+// EIP 只解绑不释放；只有云实例删除成功后才移除数据库记录。
+func cleanupFailedCreate(instance *labmodels.Instance, unassociateEip, recordSaved bool) {
+	if instance == nil {
+		return
+	}
+
+	if unassociateEip && instance.EipAllocationId != "" {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := aliyun.UnassociateEip(
+			cleanupCtx,
+			aliyun.VpcClient,
+			instance.RegionId,
+			instance.EipAllocationId,
+			instance.InstanceId,
+		)
+		cancel()
+		if err != nil {
+			log_util.Error("在清理过程中无法解绑 EIP %s：%v", instance.EipAllocationId, err)
+		}
+	}
+
+	if err := forceDeleteInstance(instance.InstanceId); err != nil {
 		log_util.Error("在清理过程中无法删除实例：%v", err)
+		return
+	}
+	if recordSaved {
+		if err := dao.DeleteActiveInstance(); err != nil {
+			log_util.Error("在清理过程中无法删除实例记录：%v", err)
+		}
 	}
 }
 
@@ -183,7 +209,7 @@ func createInstanceTotalSteps(params CreateInstanceTaskArgs) uint {
 	return total
 }
 
-// createInstance 按已绑定的参数创建实例并分配公网 IP。
+// createInstance 按已绑定的参数创建实例，并分配随机公网 IP 或绑定配置的固定 EIP。
 // 当 params.StartWhenCreated 为 true 时，还会启动实例并等待其 SSH 可用。
 func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 	if params.InstanceType == "" || params.ZoneId == "" {
@@ -207,6 +233,25 @@ func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 	if instance != nil {
 		tc.println("已存在活跃实例")
 		return fmt.Errorf("已存在活跃实例")
+	}
+
+	eipAllocationId := strings.TrimSpace(config.Get().Aliyun.Eip.AllocationId)
+	var fixedEip *aliyun.EipInfo
+	if eipAllocationId != "" {
+		tc.println("检查固定公网 IP：" + eipAllocationId)
+		fixedEip, err = aliyun.DescribeEip(
+			tc.Context(),
+			aliyun.VpcClient,
+			config.Get().Aliyun.RegionId,
+			eipAllocationId,
+		)
+		if err != nil {
+			return err
+		}
+		if err := aliyun.ValidateAvailableEip(fixedEip); err != nil {
+			return err
+		}
+		tc.println("固定公网 IP 可用：" + fixedEip.IpAddress)
 	}
 
 	tc.nextStep()
@@ -240,8 +285,6 @@ func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 				DiskName: tea.String("data"),
 			},
 		},
-		InternetChargeType:       tea.String("PayByTraffic"), // This line costs CNY 400.
-		InternetMaxBandwidthOut:  tea.Int32(int32(ecsConfig.InternetMaxBandwidthOut)),
 		HostName:                 tea.String(ecsConfig.HostName),
 		Password:                 tea.String(ecsConfig.RootPassword),
 		InstanceChargeType:       tea.String("PostPaid"),
@@ -252,6 +295,10 @@ func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 		VSwitchId:                tea.String(vswitchId),
 		ImageId:                  tea.String(ecsConfig.ImageId),
 	}
+	if eipAllocationId == "" {
+		createInstanceRequest.InternetChargeType = tea.String("PayByTraffic") // This line costs CNY 400.
+		createInstanceRequest.InternetMaxBandwidthOut = tea.Int32(int32(ecsConfig.InternetMaxBandwidthOut))
+	}
 
 	createInstanceResponse, err := aliyun.EcsClient.CreateInstance(createInstanceRequest)
 
@@ -260,41 +307,78 @@ func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 	}
 
 	instance = &labmodels.Instance{
-		InstanceId:   tea.StringValue(createInstanceResponse.Body.InstanceId),
-		InstanceType: params.InstanceType,
-		ZoneId:       params.ZoneId,
-		VSwitchId:    vswitchId,
-		RegionId:     config.Get().Aliyun.RegionId,
+		InstanceId:      tea.StringValue(createInstanceResponse.Body.InstanceId),
+		InstanceType:    params.InstanceType,
+		ZoneId:          params.ZoneId,
+		VSwitchId:       vswitchId,
+		RegionId:        config.Get().Aliyun.RegionId,
+		EipAllocationId: eipAllocationId,
 	}
 
 	if err := store.DB.Save(instance).Error; err != nil {
-		deleteInstance(instance.InstanceId)
+		cleanupFailedCreate(instance, false, false)
 		return fmt.Errorf("保存实例信息失败: %w", err)
 	}
 
 	tc.println("实例创建成功！")
 	tc.nextStep()
 
-	tc.println("开始分配IP地址")
+	if eipAllocationId != "" {
+		tc.println("开始绑定固定IP：" + eipAllocationId)
+		if err := aliyun.AssociateEip(
+			tc.Context(),
+			aliyun.VpcClient,
+			instance.RegionId,
+			eipAllocationId,
+			instance.InstanceId,
+		); err != nil {
+			cleanupFailedCreate(instance, false, true)
+			return err
+		}
 
-	allocatePublicIpAddressRequest := &ecs20140526.AllocatePublicIpAddressRequest{
-		InstanceId: &instance.InstanceId,
+		waitCtx, waitCancel := context.WithTimeout(tc.Context(), 1*time.Minute)
+		eipInfo, waitErr := aliyun.WaitForEipInUse(
+			waitCtx,
+			aliyun.VpcClient,
+			instance.RegionId,
+			eipAllocationId,
+			instance.InstanceId,
+			3*time.Second,
+			func(info *aliyun.EipInfo) {
+				tc.println("EIP 状态：" + info.Status)
+			},
+		)
+		waitCancel()
+		if waitErr != nil {
+			cleanupFailedCreate(instance, true, true)
+			return fmt.Errorf("绑定固定IP失败: %w", waitErr)
+		}
+		instance.Ip = eipInfo.IpAddress
+	} else {
+		tc.println("开始分配IP地址")
+
+		allocatePublicIpAddressRequest := &ecs20140526.AllocatePublicIpAddressRequest{
+			InstanceId: &instance.InstanceId,
+		}
+		allocatePublicIpAddressResponse, err := aliyun.EcsClient.AllocatePublicIpAddress(allocatePublicIpAddressRequest)
+		if err != nil {
+			cleanupFailedCreate(instance, false, true)
+			return fmt.Errorf("分配IP地址失败: %w", err)
+		}
+
+		instance.Ip = tea.StringValue(allocatePublicIpAddressResponse.Body.IpAddress)
 	}
-	allocatePublicIpAddressResponse, err := aliyun.EcsClient.AllocatePublicIpAddress(allocatePublicIpAddressRequest)
-
-	if err != nil {
-		deleteInstance(instance.InstanceId)
-		return fmt.Errorf("分配IP地址失败: %w", err)
-	}
-
-	instance.Ip = tea.StringValue(allocatePublicIpAddressResponse.Body.IpAddress)
 
 	if err := store.DB.Save(instance).Error; err != nil {
-		deleteInstance(instance.InstanceId)
+		cleanupFailedCreate(instance, eipAllocationId != "", true)
 		return fmt.Errorf("保存实例IP信息失败: %w", err)
 	}
 
-	tc.println("IP地址分配成功：" + instance.Ip)
+	if eipAllocationId != "" {
+		tc.println("固定IP绑定成功：" + instance.Ip)
+	} else {
+		tc.println("IP地址分配成功：" + instance.Ip)
+	}
 
 	if !params.StartWhenCreated {
 		return nil
@@ -306,7 +390,7 @@ func createInstance(tc *TaskContext, params CreateInstanceTaskArgs) error {
 		InstanceId: &instance.InstanceId,
 	}
 	if err := startInstanceWithRetry(startInstanceRequest, tc); err != nil {
-		deleteInstance(instance.InstanceId)
+		cleanupFailedCreate(instance, eipAllocationId != "", true)
 		return err
 	}
 	tc.println("已触发实例启动")

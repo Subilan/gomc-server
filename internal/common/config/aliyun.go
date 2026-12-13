@@ -15,6 +15,15 @@ type Aliyun struct {
 
 	// Ecs 包含了对云服务器 ECS 服务的相关配置
 	Ecs AliyunEcs `toml:"ecs"`
+
+	// Eip 包含固定公网 IP 使用的 EIP 配置
+	Eip AliyunEip `toml:"eip"`
+}
+
+// AliyunEip 对应 [aliyun.eip]，用于配置创建实例时绑定的固定 EIP。
+type AliyunEip struct {
+	// AllocationId 是 EIP 的分配 ID。留空时沿用随机分配公网 IP 的流程。
+	AllocationId string `toml:"allocation_id,commented" comment:"固定公网IP使用的EIP Allocation ID，例如 eip-xxxxxxxx；留空则随机分配公网IP"`
 }
 
 // AliyunEcs 对应 [aliyun.ecs]，包含了所有与云服务器 ECS 相关的配置内容。参考 https://api.aliyun.com/api/Ecs/2014-05-26/CreateInstance

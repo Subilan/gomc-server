@@ -42,6 +42,22 @@ TOML 分节与 Go 类型的对应关系：
 
 `[aliyun]` 与 `[aliyun.ecs]` 的字段大多直接对应 `CreateInstance` 的参数，取值参考 https://api.aliyun.com/api/Ecs/2014-05-26/CreateInstance。
 
+### 固定公网 IP
+
+`[aliyun.eip]` 的 `allocation_id` 用于给新建实例绑定预先购买的 EIP，实现固定的公网 IP：
+
+```toml
+[aliyun.eip]
+allocation_id = 'eip-xxxxxxxxxxxxxxxx'
+```
+
+配置后，创建实例不再调用 `AllocatePublicIpAddress`，而是校验 EIP 状态为 `Available` 后调用
+`AssociateEipAddress`，并等待异步绑定进入 `InUse`。EIP 与 `[aliyun]` 的 `region_id` 必须一致，
+且创建前不能已经绑定其他资源；`Unassociating` 等状态会直接失败，不会等待或自动解绑。
+
+EIP 模式下 `[aliyun.ecs].internet_max_bandwidth_out` 不参与实例创建，带宽应在 EIP 自身配置。
+`allocation_id` 留空时沿用原有随机分配公网 IP 的流程。系统只解绑 EIP，不释放 EIP；配置变更只影响之后创建的新实例。
+
 ### 地域
 
 `region_id` 决定实例与 OSS 的内网连通性。实例与 bucket 不在同一地域时无法内网传输，而归档依赖内网传输。内网速度通常超过 100MB/s 且不计流量，一个常规大小的存档在 1 至 2 分钟内可以传完。系统默认且仅支持内网传输，所以地域一开始就要确定。更换地域需要新建 bucket 并走公网迁移，会产生流量费用，速度取决于两边带宽。不同地域的抢占式实例库存也有差异。

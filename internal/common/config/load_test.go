@@ -165,6 +165,27 @@ idle_countdown_sec = 7
 	}
 }
 
+func TestLoadEipAllocationId(t *testing.T) {
+	cfg, err := loadAll(t, validConfig+`
+[aliyun.eip]
+allocation_id = "eip-test"
+`)
+	if err != nil {
+		t.Fatalf("加载失败: %v", err)
+	}
+	if cfg.Aliyun.Eip.AllocationId != "eip-test" {
+		t.Fatalf("allocation_id = %q", cfg.Aliyun.Eip.AllocationId)
+	}
+
+	cfg, err = loadAll(t, validConfig)
+	if err != nil {
+		t.Fatalf("未配置 EIP 时加载失败: %v", err)
+	}
+	if cfg.Aliyun.Eip.AllocationId != "" {
+		t.Fatalf("未配置 EIP 时应为空，得到 %q", cfg.Aliyun.Eip.AllocationId)
+	}
+}
+
 func TestLoadRejectsUnknownKey(t *testing.T) {
 	_, err := loadAll(t, validConfig+`
 [monitors.auto_archive_idle]

@@ -26,7 +26,7 @@ func TestSectionPaths(t *testing.T) {
 
 	want := []string{
 		"[base]", "[base.cors]", "[base.tls]",
-		"[aliyun]", "[aliyun.ecs]", "[aliyun.ecs.system_disk]", "[aliyun.ecs.data_disk]",
+		"[aliyun]", "[aliyun.ecs]", "[aliyun.ecs.system_disk]", "[aliyun.ecs.data_disk]", "[aliyun.eip]",
 		"[server]", "[ssh]",
 		"[user_routes]", "[user_routes.chat_token]",
 		"[bot]", "[bot.api]",

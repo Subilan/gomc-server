@@ -32,7 +32,10 @@
       "Effect": "Allow",
       "Action": [
         "vpc:DescribeVSwitches",
-        "vpc:CreateDefaultVSwitch"
+        "vpc:CreateDefaultVSwitch",
+        "vpc:DescribeEipAddresses",
+        "vpc:AssociateEipAddress",
+        "vpc:UnassociateEipAddress"
       ],
       "Resource": "*"
     },
