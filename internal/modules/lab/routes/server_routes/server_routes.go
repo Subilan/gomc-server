@@ -9,7 +9,6 @@ import (
 
 func Bind(engine *gin.RouterGroup) {
 	serverGroup := engine.Group("/server")
-	serverGroup.GET("/ip", HandleGetIP)
 	serverGroup.Use(mid.Auth())
 	serverGroup.Use(mid.Perm())
 	{

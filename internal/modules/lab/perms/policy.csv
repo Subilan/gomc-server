@@ -48,7 +48,6 @@ p, basic, /lab-v1/changelog/:id/like, POST
 p, basic, /lab-v1/server/leaderboard, GET
 p, basic, /lab-v1/server/stat-leaderboard, GET
 p, basic, /lab-v1/server/player-list, GET
-p, basic, /lab-v1/server/ip, GET
 p, operator, /lab-v1/changelog, POST
 p, operator, /lab-v1/changelog/:id, DELETE
 p, operator, /lab-v1/changelog/:id, PATCH

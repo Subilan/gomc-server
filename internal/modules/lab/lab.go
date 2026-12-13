@@ -2,6 +2,7 @@
 package lab
 
 import (
+	commonmid "github.com/Subilan/go-aliyunmc/internal/common/mid"
 	"github.com/Subilan/go-aliyunmc/internal/modules/lab/aliyun"
 	"github.com/Subilan/go-aliyunmc/internal/modules/lab/mc"
 	"github.com/Subilan/go-aliyunmc/internal/modules/lab/perms"
@@ -26,6 +27,9 @@ import (
 // Prefix 是 lab API 的模块前缀。
 const Prefix = "/lab-v1"
 
+// InternalAllocatedIPPath 是仅供本机进程读取当前实例 IP 的内部路由。
+const InternalAllocatedIPPath = "/lab-v1/internal/allocated-ip"
+
 // MustInitialize 初始化 lab 模块依赖的全局组件。
 func MustInitialize() {
 	perms.MustInitialize()
@@ -37,6 +41,8 @@ func MustInitialize() {
 
 // Bind 注册 lab 模块的全部 HTTP 路由。
 func Bind(engine *gin.Engine) {
+	engine.GET(InternalAllocatedIPPath, commonmid.RequireLoopback(), server_routes.HandleGetIP)
+
 	router := engine.Group(Prefix)
 
 	task_routes.Bind(router)
